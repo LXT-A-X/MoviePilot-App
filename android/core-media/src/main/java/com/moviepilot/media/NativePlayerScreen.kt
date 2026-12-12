@@ -6225,21 +6225,42 @@ private fun VideoQueueRightDrawer(
                         .background(if (current) Color(0x384DD0E1) else Color.White.copy(alpha = 0.06f))
                         .remoteFocusHighlight(RoundedCornerShape(11.dp))
                         .clickable { onSelectEpisode(idx) }
-                        .padding(horizontal = 11.dp, vertical = 9.dp),
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(
-                        text = "E%02d".format(idx + 1),
-                        color = if (current) Color(0xFF4DD0E1) else Color.White.copy(alpha = 0.56f),
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
+                    // 标题本身已带 E01 / S01E01，这里不再重复集号。
+                    // 分集剧照：优先取队列项的 artworkUrl，缺图时用播放占位。
+                    Box(
+                        modifier = Modifier
+                            .width(64.dp)
+                            .aspectRatio(16f / 9f)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color.White.copy(alpha = 0.08f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        val thumb = ep.artworkUrl
+                        if (!thumb.isNullOrBlank()) {
+                            AsyncImage(
+                                model = thumb,
+                                contentDescription = ep.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            Icon(
+                                Icons.Rounded.PlayArrow,
+                                contentDescription = null,
+                                tint = Color.White.copy(alpha = 0.35f),
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = ep.title,
                             color = Color.White,
-                            fontSize = 13.5.sp,
+                            fontSize = 13.sp,
                             fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
