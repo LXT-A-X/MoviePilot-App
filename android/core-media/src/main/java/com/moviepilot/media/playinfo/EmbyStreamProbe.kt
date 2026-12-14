@@ -85,8 +85,8 @@ private fun probe(request: MediaPlaybackRequest): EmbyStreamInfo? {
     val bases = listOf(origin + prefix, "$origin/emby", origin).distinct()
     for (base in bases) {
         val targetUrl = "$base/Items/${request.itemId}/PlaybackInfo"
-        // 按目标 origin 选头：服务端凭据只发往 originUrl，流式令牌只发往流地址。
-        val json = httpGetJson(targetUrl, probeHeadersFor(request, targetUrl)) ?: continue
+        // 按目标 origin 选头并逐跳重新校验，跨源跳转不会带上服务端凭据。
+        val json = fetchProbeJson(request, targetUrl) ?: continue
         val source = pickSource(json, request.mediaSourceId) ?: continue
         return parseSource(source)
     }
@@ -182,24 +182,72 @@ internal fun redactUrlForLog(url: String): String {
     return "$scheme://$host$port${uri.path.orEmpty()}"
 }
 
-/** GET JSON；非 2xx 或网络异常返回 null，鉴权头由调用方透传。 */
-private fun httpGetJson(url: String, headers: Map<String, String>): JSONObject? {
-    val connection = (URL(url).openConnection() as HttpURLConnection).apply {
-        requestMethod = "GET"
-        connectTimeout = 4_000
-        readTimeout = 6_000
-        setRequestProperty("Accept", "application/json")
-        headers.forEach { (key, value) -> runCatching { setRequestProperty(key, value) } }
-    }
-    return try {
-        val code = connection.responseCode
-        if (code !in 200..299) {
-            Log.i("PlaybackInfo", "probe http=$code ${redactUrlForLog(url)}")
-            null
-        } else {
-            val text = connection.inputStream.bufferedReader().use { it.readText() }
-            JSONObject(text)
+/** 单次请求结果；`location` 非空表示服务端要求跳转，调用方需按新目标重新选头。 */
+private data class ProbeHttpResult(
+    val code: Int,
+    val body: String?,
+    val location: String?,
+)
+
+/**
+ * 探测接口 GET JSON，逐跳处理重定向：
+ * 关闭 `HttpURLConnection` 的自动重定向，每个 `Location` 都重新用 [probeHeadersFor]
+ * 按新目标 origin 选头，保证跨源跳转不会带上同源凭据。
+ */
+internal fun fetchProbeJson(request: MediaPlaybackRequest, url: String): JSONObject? {
+    var currentUrl = url
+    var hops = 0
+    while (true) {
+        // 每一跳都重新计算请求头，跨源跳转时敏感头会被自动剥离。
+        val result = httpGetOnce(currentUrl, probeHeadersFor(request, currentUrl))
+        if (result == null) {
+            Log.i("PlaybackInfo", "probe failed ${redactUrlForLog(currentUrl)}")
+            return null
         }
+        if (result.code in 200..299) {
+            return runCatching { JSONObject(result.body.orEmpty()) }.getOrNull()
+        }
+        val location = result.location
+        if (result.code !in 300..399 || location.isNullOrBlank()) {
+            Log.i("PlaybackInfo", "probe http=${result.code} ${redactUrlForLog(currentUrl)}")
+            return null
+        }
+        if (hops >= MAX_PROBE_REDIRECTS) {
+            Log.i("PlaybackInfo", "probe redirect too many ${redactUrlForLog(currentUrl)}")
+            return null
+        }
+        val nextUrl = runCatching { URL(URL(currentUrl), location).toString() }.getOrNull()
+        if (nextUrl.isNullOrBlank()) {
+            Log.i("PlaybackInfo", "probe bad redirect ${redactUrlForLog(currentUrl)}")
+            return null
+        }
+        currentUrl = nextUrl
+        hops++
+    }
+}
+
+/** 探测允许的最大重定向跳数，避免异常服务端造成无限跳转。 */
+private const val MAX_PROBE_REDIRECTS = 5
+
+/** 单次 GET，不跟随重定向；3xx 时返回 `Location` 交给调用方按目标 origin 重新选头。 */
+private fun httpGetOnce(url: String, headers: Map<String, String>): ProbeHttpResult? {
+    val connection = runCatching { URL(url).openConnection() as HttpURLConnection }.getOrNull() ?: return null
+    return try {
+        connection.requestMethod = "GET"
+        connection.connectTimeout = 4_000
+        connection.readTimeout = 6_000
+        // 关闭自动重定向：跳转后的目标必须重新校验 origin，不能沿用首跳的请求头。
+        connection.instanceFollowRedirects = false
+        connection.setRequestProperty("Accept", "application/json")
+        headers.forEach { (key, value) -> runCatching { connection.setRequestProperty(key, value) } }
+        val code = connection.responseCode
+        val location = connection.getHeaderField("Location")
+        val stream = if (code in 200..299) connection.inputStream else null
+        ProbeHttpResult(
+            code = code,
+            body = stream?.bufferedReader()?.use { it.readText() },
+            location = location,
+        )
     } catch (_: Exception) {
         null
     } finally {

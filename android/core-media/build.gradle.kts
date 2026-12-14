@@ -28,6 +28,10 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
+    testOptions {
+        // 探测与采集逻辑会调用 android.util.Log，纯 JVM 单测下需要占位实现。
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 dependencies {
